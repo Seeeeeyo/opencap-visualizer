@@ -315,6 +315,7 @@ export default {
           if (!isHeadlessFast && this.renderer && this.scene && this.camera) {
             this.updateVideoPlaneTransform();
             this.renderer.render(this.scene, this.camera);
+            if (this.liveMode) this.recordLiveFrameRendered();
           }
   
           // Handle markers separately based on markersPlayable flag

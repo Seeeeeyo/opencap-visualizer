@@ -85,6 +85,81 @@
           @touchstart="startResize"
         ></div>
       </div>
+
+      <!-- Live iPhone RGB preview from the FastSAM WebSocket (same chrome as recording video) -->
+      <div
+        id="live-camera-preview-overlay"
+        v-if="liveCameraPreviewVisible"
+        :style="{
+          position: 'fixed',
+          top: liveCameraPreviewPosition.y + 'px',
+          left: liveCameraPreviewPosition.x + 'px',
+          width: liveCameraPreviewSize.width + 'px',
+          background: '#000',
+          border: '2px solid #4dd0e1',
+          borderRadius: '8px',
+          zIndex: 99998,
+          boxShadow: '0 4px 20px rgba(0,0,0,0.8)',
+          overflow: 'hidden',
+          cursor: liveCameraPreviewDragging ? 'grabbing' : 'default'
+        }"
+      >
+        <div
+          :style="{
+            display: 'flex',
+            justifyContent: 'space-between',
+            padding: '4px',
+            background: 'rgba(0, 0, 0, 0.85)',
+            cursor: 'grab'
+          }"
+          @mousedown="startLiveCameraPreviewDrag"
+          @touchstart="startLiveCameraPreviewDrag"
+        >
+          <div style="display: flex; align-items: center;">
+            <v-icon x-small dark class="mr-1">mdi-cellphone</v-icon>
+            <span class="caption white--text">Live camera</span>
+          </div>
+          <div style="display: flex; align-items: center;">
+            <v-btn icon x-small dark class="mr-1" @click.stop="toggleLiveCameraPreviewMinimized">
+              <v-icon>{{ liveCameraPreviewMinimized ? 'mdi-arrow-expand' : 'mdi-arrow-collapse' }}</v-icon>
+            </v-btn>
+            <v-btn icon x-small dark @click.stop="closeLiveCameraPreview">
+              <v-icon>mdi-close</v-icon>
+            </v-btn>
+          </div>
+        </div>
+        <img
+          v-if="liveCameraPreviewUrl"
+          :src="liveCameraPreviewUrl"
+          alt="Live iPhone camera"
+          :style="{
+            width: '100%',
+            height: 'auto',
+            display: 'block',
+            minHeight: liveCameraPreviewMinimized ? '100px' : '160px',
+            background: '#111'
+          }"
+        />
+        <div
+          v-else
+          class="caption grey--text text-center pa-4"
+        >
+          Waiting for live frames…
+        </div>
+        <div
+          :style="{
+            position: 'absolute',
+            bottom: '0',
+            right: '0',
+            width: '20px',
+            height: '20px',
+            cursor: 'nwse-resize',
+            background: 'linear-gradient(135deg, transparent 50%, rgba(77,208,225,0.6) 50%)'
+          }"
+          @mousedown="startLiveCameraPreviewResize"
+          @touchstart="startLiveCameraPreviewResize"
+        ></div>
+      </div>
   
       <!-- Left Sidebar -->
       <div class="left d-flex flex-column" :class="{ 'hidden': !showLeftSidebar }" v-if="$route.query.embed !== 'true'">
@@ -288,6 +363,30 @@
                   <div class="text-caption grey--text mt-2">
                     Stream Hz: {{ liveStreamHzDisplay }}
                   </div>
+                  <div class="text-caption grey--text mt-1" v-if="liveCaptureToScreenLowerBoundMs !== null">
+                    Camera capture→screen: ≥{{ Math.round(liveCaptureToScreenLowerBoundMs) }} ms
+                  </div>
+                  <div class="text-caption grey--text mt-1" v-if="livePhoneCaptureDeliveryMs !== null">
+                    iPhone capture delivery: {{ Math.round(livePhoneCaptureDeliveryMs) }} ms
+                  </div>
+                  <div class="text-caption grey--text mt-1" v-if="livePhoneServerHoldMs !== null">
+                    iPhone server hold: {{ livePhoneServerHoldMs.toFixed(1) }} ms
+                  </div>
+                  <div class="text-caption grey--text mt-1" v-if="liveHostFrameLatencyMs !== null">
+                    Host receipt→screen: {{ Math.round(liveHostFrameLatencyMs) }} ms
+                  </div>
+                  <div class="text-caption grey--text mt-1" v-if="liveHostProcessingLatencyMs !== null">
+                    PC pipeline: {{ Math.round(liveHostProcessingLatencyMs) }} ms
+                  </div>
+                  <div class="text-caption grey--text mt-1" v-if="liveTransportLatencyMs !== null">
+                    Server send→screen: {{ Math.round(liveTransportLatencyMs) }} ms
+                  </div>
+                  <div class="text-caption grey--text mt-1" v-if="liveBrowserQueueLatencyMs !== null">
+                    Browser receive→screen: {{ Math.round(liveBrowserQueueLatencyMs) }} ms
+                  </div>
+                  <div class="text-caption grey--text text--darken-1 mt-1" v-if="liveHostFrameLatencyMs !== null">
+                    Camera total is a lower bound; excludes USB transit and monitor pixel response.
+                  </div>
                   <div class="d-flex align-center mt-1">
                     <v-switch
                       v-model="liveVisualInterpolation"
@@ -420,13 +519,14 @@
                         </div>
                         <div class="d-flex">
                           <v-text-field v-for="axis in ['x', 'y', 'z']" :key="axis"
-                            :value="liveCaptureCamera[field][axis]" :label="axis.toUpperCase()"
+                            :value="formatLiveCaptureCameraValue(field, liveCaptureCamera[field][axis])"
+                            :label="axis.toUpperCase()"
                             type="number" :step="field === 'position' ? 0.01 : 1"
                             dense hide-details class="mr-1"
                             @input="value => onLiveCaptureCameraInput(field, axis, value)"></v-text-field>
                         </div>
                       </div>
-                      <div class="text-caption grey--text mt-2">Rear lens faces local +Z; phone top is +Y. Stream updates replace this pose.</div>
+                      <div class="text-caption grey--text mt-2">Rear lens faces local +Z; phone top is +Y. Sized like iPhone 12 (71.5×146.7×7.4 mm). Live stream poses auto-enable this mesh.</div>
                     </div>
                   </div>
 
@@ -3473,6 +3573,21 @@
               dragOffset: { x: 0, y: 0 },
               resizeStartPosition: { x: 0, y: 0 },
               resizeStartSize: { width: 0, height: 0 },
+              // Live OpenCap camera preview (WebSocket JPEG frames)
+              liveCameraPreviewVisible: false,
+              liveCameraPreviewClosed: false,
+              liveCameraPreviewUrl: null,
+              liveCameraPreviewMinimized: false,
+              liveCameraPreviewPosition: {
+                x: Math.max(20, (typeof window !== 'undefined' ? window.innerWidth : 1280) - 340),
+                y: 20
+              },
+              liveCameraPreviewSize: { width: 300, height: 'auto' },
+              liveCameraPreviewDragging: false,
+              liveCameraPreviewResizing: false,
+              liveCameraPreviewDragOffset: { x: 0, y: 0 },
+              liveCameraPreviewResizeStart: { x: 0, y: 0, width: 0 },
+              liveCameraPreviewObjectUrl: null,
               showSidebar: false, // Add this line to control sidebar visibility
               meshDialogs: {}, // Add this line to store mesh dialog states
               meshOpacities: {}, // per-mesh opacity: { [meshKey]: number 0-1 }
@@ -3634,6 +3749,14 @@
               liveLastVisualUpdatePerf: null,
               liveObservedHz: null,
               liveNominalHz: null,
+              liveCaptureToScreenLowerBoundMs: null,
+              livePhoneCaptureDeliveryMs: null,
+              livePhoneServerHoldMs: null,
+              liveHostFrameLatencyMs: null,
+              liveHostProcessingLatencyMs: null,
+              liveTransportLatencyMs: null,
+              liveBrowserQueueLatencyMs: null,
+              livePendingLatencySample: null,
               liveNotifications: [],
               liveNotificationTimers: {},
               liveNotificationIdCounter: 0,
@@ -3658,6 +3781,10 @@
                 { text: 'Ring', value: 'ring' }
               ],
               liveTargetMesh: null,
+              liveAudioContext: null,
+              liveTargetHit: false,
+              liveTargetRestColor: null,
+              liveTargetSuccessSoundAt: 0,
               showLiveStreamDetails: true, // Toggle for Live IK Stream section
               showSyncDetails: false, // Toggle for Sync section
               showAnimationsDetails: true, // Toggle for Animations section (default true since it's the main content)
@@ -4020,6 +4147,7 @@
       this.disposeVideoPlane();
       this.disposeLiveTargetMesh();
       this.disposeLiveCaptureCamera();
+      this.clearLiveCameraPreview();
 
       if (this.resizeObserver) {
         this.resizeObserver.unobserve(this.$refs.mocap)
