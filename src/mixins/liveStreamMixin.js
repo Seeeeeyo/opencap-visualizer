@@ -737,6 +737,7 @@ export default {
       }
       this.liveBodyStyle = {};
       this.liveBodyStyleDirty = false;
+      this.resetPanelMirrors(this.$route && this.$route.query && this.$route.query.mirror === 'true');
       this.liveSubjectVisibility = {};
       this.liveSubjectIds = [];
       this.liveCameraCentered = false;
@@ -1590,7 +1591,7 @@ export default {
         return c;
       }
 
-      if (msg.view || msg.position) return msg;
+      if (msg.view || msg.position || msg.mirror !== undefined) return msg;
       return null;
     },
 
@@ -1620,6 +1621,7 @@ export default {
 
       this.liveBodyStyle = {};
       this.liveBodyStyleDirty = false;
+      this.resetPanelMirrors(this.$route && this.$route.query && this.$route.query.mirror === 'true');
       this.liveAnimationIndices = {};
       this.removeLiveSmplSequences();
       this.removeLiveMhrSequences();
@@ -1797,19 +1799,29 @@ export default {
 
     // Apply one camera spec to a specific split-view panel (0 = primary).
     //
-    // Supports an optional "up" field in any spec object to control the camera's
-    // up vector (i.e. what direction appears as "up" on screen). This is especially
-    // useful for top/bottom views where the default up direction may not match the
-    // desired orientation.
+    // Supports optional fields in any spec object:
+    //   - "up": [x, y, z]  controls the camera's up vector (screen top direction).
+    //   - "mirror": true   horizontally mirrors this panel's rendered image (ideal
+    //                      for live front-facing biofeedback while leaving back /
+    //                      top-down panels unmirrored).
     //
-    //   {"view": "superior", "up": [1, 0, 0]}   → top-down, +X (anterior) faces screen top
-    //   {"position": [0,5,0], "target": [0,1,0], "up": [1, 0, 0]}  → same via explicit pos
+    //   {"view": "anterior", "mirror": true}                     → mirrored front view
+    //   {"view": "superior", "up": [1, 0, 0]}                    → top-down, +X faces screen top
+    //   {"position": [0,5,0], "target": [0,1,0], "up": [1, 0, 0]} → same via explicit pos
     applyPanelCameraSpec(panelIndex, spec, { bootstrapLiveDefault = false } = {}) {
       const cam = this._getPanelCamera(panelIndex);
       const ctrls = this._getPanelControls(panelIndex);
       if (!cam || !ctrls) return false;
 
-      if (bootstrapLiveDefault) {
+      const isMirrorOnly =
+        spec !== null &&
+        typeof spec === 'object' &&
+        !Array.isArray(spec) &&
+        Object.prototype.hasOwnProperty.call(spec, 'mirror') &&
+        !spec.view &&
+        !(Array.isArray(spec.position) && spec.position.length >= 3);
+
+      if (bootstrapLiveDefault && !isMirrorOnly) {
         ctrls.target.set(0, 1, 0);
         cam.position.set(1.8, 2.4, -1.3);
         ctrls.update();
@@ -1828,6 +1840,7 @@ export default {
           : null;
 
       if (typeof spec === 'string') {
+        this.setPanelMirrored(panelIndex, false);
         if (panelIndex === 0) this.setCameraView(spec);
         else this.onPanelSetView(panelIndex, spec);
         if (upOverride) {
@@ -1838,7 +1851,10 @@ export default {
       }
 
       if (typeof spec === 'object') {
+        const hasMirror = Object.prototype.hasOwnProperty.call(spec, 'mirror');
+
         if (spec.view) {
+          this.setPanelMirrored(panelIndex, hasMirror ? Boolean(spec.mirror) : false);
           if (panelIndex === 0) this.setCameraView(spec.view);
           else this.onPanelSetView(panelIndex, spec.view);
           if (upOverride) {
@@ -1848,6 +1864,7 @@ export default {
           return true;
         }
         if (Array.isArray(spec.position) && spec.position.length >= 3) {
+          this.setPanelMirrored(panelIndex, hasMirror ? Boolean(spec.mirror) : false);
           const [px, py, pz] = spec.position;
           const [tx, ty, tz] = spec.target || [0, 1, 0];
           ctrls.target.set(tx, ty, tz);
@@ -1856,6 +1873,10 @@ export default {
             cam.up.set(upOverride[0], upOverride[1], upOverride[2]);
           }
           ctrls.update();
+          return true;
+        }
+        if (hasMirror) {
+          this.setPanelMirrored(panelIndex, Boolean(spec.mirror));
           return true;
         }
       }
@@ -1888,6 +1909,10 @@ export default {
 
         if (this.splitViewCount !== targetCount) {
           this.setSplitViewCount(targetCount);
+        }
+
+        for (let i = targetCount; i < 4; i++) {
+          this.setPanelMirrored(i, false);
         }
 
         panelSpecs.forEach((spec, index) => {

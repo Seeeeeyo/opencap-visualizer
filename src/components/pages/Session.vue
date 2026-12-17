@@ -3667,6 +3667,8 @@
               // The primary camera/controls (this.camera/this.controls) is panel index 0.
               auxCameras: [],
               auxControls: [],
+              // Per-panel horizontal mirror flags (indexed 0..3 matching panel index).
+              panelMirrored: [false, false, false, false],
               animationDurationInSeconds: 0, // Duration for headless recording
               // Share functionality
               showShareDialog: false,
@@ -4064,6 +4066,10 @@
             this.showGround = true;
             this.groundColor = '#000000';
         }
+        // Optional horizontal mirror for primary view via URL (?mirror=true)
+        if (this.$route.query.mirror === 'true') {
+            this.$set(this.panelMirrored, 0, true);
+        }
   
         // Add keyboard event listeners
         window.addEventListener('keydown', this.handleKeyDown);
@@ -4190,6 +4196,7 @@
 
       // Clean up split-view resources
       this._detachSplitPointerHandlers();
+      this._disposeMirrorBlitResources();
       for (const ctrls of (this.auxControls || [])) {
         try { ctrls.dispose(); } catch (e) { /* ignore */ }
       }
@@ -4970,6 +4977,7 @@
         }
         this.auxControls = [];
         this.auxCameras = [];
+        this._disposeMirrorBlitResources();
 
         // Configure renderer with current background color and better shadows
         this.renderer = new THREE.WebGLRenderer({
@@ -4983,11 +4991,11 @@
         this.renderer.outputEncoding = THREE.sRGBEncoding;
 
         // Wrap renderer.render so that all existing render() calls automatically
-        // render multiple viewports when split view is enabled.
+        // handle multi-panel split view and per-panel horizontal mirroring.
         this._splitOriginalRender = this.renderer.render.bind(this.renderer);
         const componentRef = this;
         this.renderer.render = function (scene, camera) {
-          if (componentRef.splitViewCount > 1 && scene && camera) {
+          if (scene && camera && (componentRef.splitViewCount > 1 || componentRef.isPanelMirrored(0))) {
             componentRef._renderSplit(scene, camera);
           } else {
             componentRef._splitOriginalRender(scene, camera);
@@ -5018,6 +5026,7 @@
             this.controls.enableDamping = false; // default behavior (no smoothing) to match previous feel
             this.controls.minDistance = 0; // restore default zoom range
             this.controls.maxDistance = Infinity;
+            this.controls.mirrorHorizontal = this.isPanelMirrored(0);
             this.controls.maxPolarAngle = Math.PI; // allow full vertical rotation (default)
             this.controls.update();
             // console.log('[initScene] Orbit controls created successfully');

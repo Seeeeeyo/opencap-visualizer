@@ -581,6 +581,7 @@ export default {
         ctrls.minDistance = 0;
         ctrls.maxDistance = Infinity;
         ctrls.maxPolarAngle = Math.PI;
+        ctrls.mirrorHorizontal = this.isPanelMirrored(idx + 1);
         ctrls.update();
         this.auxControls.push(ctrls);
       }
@@ -634,9 +635,149 @@ export default {
       this._splitPointerHandler = null;
     },
 
+    // --- Per-panel horizontal mirroring (offscreen RT + flipped quad blit) ---
+
+    isPanelMirrored(panelIndex = 0) {
+      return Boolean(Array.isArray(this.panelMirrored) && this.panelMirrored[panelIndex]);
+    },
+
+    setPanelMirrored(panelIndex, mirrored) {
+      const idx = Math.max(0, Math.min(3, Math.floor(panelIndex)));
+      const flag = Boolean(mirrored);
+      if (!Array.isArray(this.panelMirrored)) {
+        this.panelMirrored = [false, false, false, false];
+      }
+      this.$set(this.panelMirrored, idx, flag);
+      const ctrls = this._getPanelControls(idx);
+      if (ctrls) {
+        ctrls.mirrorHorizontal = flag;
+      }
+    },
+
+    resetPanelMirrors(defaultPanel0 = false) {
+      for (let i = 0; i < 4; i++) {
+        this.setPanelMirrored(i, i === 0 ? Boolean(defaultPanel0) : false);
+      }
+    },
+
+    _ensureMirrorBlitResources(widthPx, heightPx) {
+      const renderer = this.renderer;
+      if (!renderer) return null;
+
+      const w = Math.max(1, Math.floor(widthPx));
+      const h = Math.max(1, Math.floor(heightPx));
+
+      if (!this._mirrorRenderTarget) {
+        const useMsaa = Boolean(
+          renderer.capabilities &&
+          renderer.capabilities.isWebGL2 &&
+          !this.isHeadlessFastMode &&
+          typeof THREE.WebGLMultisampleRenderTarget === 'function'
+        );
+        const rtOptions = {
+          minFilter: THREE.LinearFilter,
+          magFilter: THREE.LinearFilter,
+          format: THREE.RGBAFormat,
+          depthBuffer: true,
+          stencilBuffer: false,
+        };
+        this._mirrorRenderTarget = useMsaa
+          ? new THREE.WebGLMultisampleRenderTarget(w, h, rtOptions)
+          : new THREE.WebGLRenderTarget(w, h, rtOptions);
+        this._mirrorRenderTarget.texture.encoding = renderer.outputEncoding;
+      } else {
+        if (this._mirrorRenderTarget.width !== w || this._mirrorRenderTarget.height !== h) {
+          this._mirrorRenderTarget.setSize(w, h);
+        }
+        if (this._mirrorRenderTarget.texture.encoding !== renderer.outputEncoding) {
+          this._mirrorRenderTarget.texture.encoding = renderer.outputEncoding;
+        }
+      }
+
+      if (!this._mirrorBlitScene) {
+        this._mirrorBlitCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+        this._mirrorBlitGeometry = new THREE.PlaneBufferGeometry(2, 2);
+        this._mirrorBlitMaterial = new THREE.ShaderMaterial({
+          uniforms: {
+            tDiffuse: { value: null },
+          },
+          vertexShader: [
+            'varying vec2 vUv;',
+            'void main() {',
+            '  vUv = uv;',
+            '  gl_Position = vec4(position.xy, 0.0, 1.0);',
+            '}',
+          ].join('\n'),
+          fragmentShader: [
+            'uniform sampler2D tDiffuse;',
+            'varying vec2 vUv;',
+            'void main() {',
+            '  gl_FragColor = texture2D(tDiffuse, vec2(1.0 - vUv.x, vUv.y));',
+            '}',
+          ].join('\n'),
+          depthTest: false,
+          depthWrite: false,
+        });
+        this._mirrorBlitQuad = new THREE.Mesh(this._mirrorBlitGeometry, this._mirrorBlitMaterial);
+        this._mirrorBlitQuad.frustumCulled = false;
+        this._mirrorBlitScene = new THREE.Scene();
+        this._mirrorBlitScene.add(this._mirrorBlitQuad);
+      }
+
+      return this._mirrorRenderTarget;
+    },
+
+    _disposeMirrorBlitResources() {
+      if (this._mirrorRenderTarget) {
+        try { this._mirrorRenderTarget.dispose(); } catch (e) { /* ignore */ }
+        this._mirrorRenderTarget = null;
+      }
+      if (this._mirrorBlitGeometry) {
+        try { this._mirrorBlitGeometry.dispose(); } catch (e) { /* ignore */ }
+        this._mirrorBlitGeometry = null;
+      }
+      if (this._mirrorBlitMaterial) {
+        try { this._mirrorBlitMaterial.dispose(); } catch (e) { /* ignore */ }
+        this._mirrorBlitMaterial = null;
+      }
+      this._mirrorBlitQuad = null;
+      this._mirrorBlitScene = null;
+      this._mirrorBlitCamera = null;
+    },
+
+    _renderMirroredPass(scene, camera, vx, vyGL, vw, vh, useScissor) {
+      const renderer = this.renderer;
+      if (!renderer || !this._splitOriginalRender) return;
+
+      const dpr = renderer.getPixelRatio();
+      const rtW = Math.max(1, Math.round(vw * dpr));
+      const rtH = Math.max(1, Math.round(vh * dpr));
+      const rt = this._ensureMirrorBlitResources(rtW, rtH);
+      if (!rt) {
+        this._splitOriginalRender(scene, camera);
+        return;
+      }
+
+      // Render the scene normally into the offscreen target (no scissor clipping).
+      renderer.setScissorTest(false);
+      renderer.setRenderTarget(rt);
+      this._splitOriginalRender(scene, camera);
+      renderer.setRenderTarget(null);
+
+      // Blit horizontally flipped into the panel's viewport/scissor on the main canvas.
+      renderer.setViewport(vx, vyGL, vw, vh);
+      if (useScissor) {
+        renderer.setScissor(vx, vyGL, vw, vh);
+        renderer.setScissorTest(true);
+      }
+      this._mirrorBlitMaterial.uniforms.tDiffuse.value = rt.texture;
+      this._splitOriginalRender(this._mirrorBlitScene, this._mirrorBlitCamera);
+    },
+
     // Render the scene up to four times (one per panel) using viewport + scissor
     // on the same canvas. The primary camera draws panel 0; the aux cameras draw
-    // panels 1..N-1.
+    // panels 1..N-1. Any panel with panelMirrored[i] === true is rendered via a
+    // horizontally flipped offscreen pass.
     _renderSplit(scene, camera) {
       if (!this._splitOriginalRender) return;
       const renderer = this.renderer;
@@ -644,8 +785,16 @@ export default {
       const dpr = renderer.getPixelRatio();
       const fullW = canvas.width / dpr;
       const fullH = canvas.height / dpr;
-      if (fullW < 2 || fullH < 2 || this.splitViewCount <= 1) {
+      if (fullW < 2 || fullH < 2) {
         this._splitOriginalRender(scene, camera);
+        return;
+      }
+      if (this.splitViewCount <= 1) {
+        if (this.isPanelMirrored(0)) {
+          this._renderMirroredPass(scene, camera, 0, 0, fullW, fullH, false);
+        } else {
+          this._splitOriginalRender(scene, camera);
+        }
         return;
       }
 
@@ -661,15 +810,20 @@ export default {
         const vh = Math.max(1, Math.round(r.h * fullH));
         const vyGL = Math.max(0, fullH - vyTop - vh);
 
-        renderer.setViewport(vx, vyGL, vw, vh);
-        renderer.setScissor(vx, vyGL, vw, vh);
-
         const panelCamera = i === 0 ? camera : (this.auxCameras[i - 1] || camera);
         if (panelCamera && panelCamera.isPerspectiveCamera) {
           panelCamera.aspect = vw / vh;
           panelCamera.updateProjectionMatrix();
         }
-        this._splitOriginalRender(scene, panelCamera);
+
+        if (this.isPanelMirrored(i)) {
+          this._renderMirroredPass(scene, panelCamera, vx, vyGL, vw, vh, true);
+        } else {
+          renderer.setViewport(vx, vyGL, vw, vh);
+          renderer.setScissor(vx, vyGL, vw, vh);
+          renderer.setScissorTest(true);
+          this._splitOriginalRender(scene, panelCamera);
+        }
       }
 
       // Restore full-canvas viewport so downstream code (e.g. readPixels-based

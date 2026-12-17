@@ -774,7 +774,9 @@ def _parse_camera(arg: str) -> "dict | str | None":
         - target defaults to [0, 1, 0] if omitted
         - up defaults to [0, 1, 0] (world up) if omitted; override to rotate the view
 
-    JSON format (preset + optional up override):
+    JSON format (preset + optional up/mirror overrides):
+      {"view": "anterior", "mirror": true}
+        - Horizontally mirrors the rendered view (useful for front-facing live biofeedback).
       {"view": "superior", "up": [1, 0, 0]}
         - Useful for top/bottom views: "up" controls which direction faces the screen top.
         - For a top-down view with the subject's anterior (+X) facing screen-up: "up":[1,0,0]
@@ -788,9 +790,9 @@ def _parse_camera(arg: str) -> "dict | str | None":
     # Try JSON
     try:
         data = json.loads(arg)
-        if isinstance(data, dict) and ("position" in data or "view" in data):
+        if isinstance(data, dict) and ("position" in data or "view" in data or "mirror" in data):
             return data
-        print(f"--camera JSON must contain a 'position' or 'view' key; got: {arg[:60]}")
+        print(f"--camera JSON must contain a 'position', 'view', or 'mirror' key; got: {arg[:60]}")
         return None
     except json.JSONDecodeError:
         print(f"Unknown --camera value '{arg}'. Valid presets: {sorted(_CAMERA_PRESETS)}")

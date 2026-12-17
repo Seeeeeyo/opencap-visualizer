@@ -61,6 +61,9 @@ var OrbitControls = function ( object, domElement ) {
   this.enableRotate = true;
   this.rotateSpeed = 1.0;
 
+  // Set to true when the viewport is horizontally mirrored so drag/pan match screen direction
+  this.mirrorHorizontal = false;
+
   // Set to false to disable panning
   this.enablePan = true;
   this.panSpeed = 1.0;
@@ -512,8 +515,9 @@ var OrbitControls = function ( object, domElement ) {
     rotateDelta.subVectors( rotateEnd, rotateStart ).multiplyScalar( scope.rotateSpeed );
 
     var element = scope.domElement;
+    var mirrorSign = scope.mirrorHorizontal ? - 1 : 1;
 
-    rotateLeft( 2 * Math.PI * rotateDelta.x / element.clientHeight ); // yes, height
+    rotateLeft( 2 * Math.PI * rotateDelta.x * mirrorSign / element.clientHeight ); // yes, height
 
     rotateUp( 2 * Math.PI * rotateDelta.y / element.clientHeight );
 
@@ -551,7 +555,8 @@ var OrbitControls = function ( object, domElement ) {
 
     panDelta.subVectors( panEnd, panStart ).multiplyScalar( scope.panSpeed );
 
-    pan( panDelta.x, panDelta.y );
+    var mirrorSign = scope.mirrorHorizontal ? - 1 : 1;
+    pan( panDelta.x * mirrorSign, panDelta.y );
 
     panStart.copy( panEnd );
 
@@ -700,8 +705,9 @@ var OrbitControls = function ( object, domElement ) {
     rotateDelta.subVectors( rotateEnd, rotateStart ).multiplyScalar( scope.rotateSpeed );
 
     var element = scope.domElement;
+    var mirrorSign = scope.mirrorHorizontal ? - 1 : 1;
 
-    rotateLeft( 2 * Math.PI * rotateDelta.x / element.clientHeight ); // yes, height
+    rotateLeft( 2 * Math.PI * rotateDelta.x * mirrorSign / element.clientHeight ); // yes, height
 
     rotateUp( 2 * Math.PI * rotateDelta.y / element.clientHeight );
 
@@ -726,7 +732,8 @@ var OrbitControls = function ( object, domElement ) {
 
     panDelta.subVectors( panEnd, panStart ).multiplyScalar( scope.panSpeed );
 
-    pan( panDelta.x, panDelta.y );
+    var mirrorSign = scope.mirrorHorizontal ? - 1 : 1;
+    pan( panDelta.x * mirrorSign, panDelta.y );
 
     panStart.copy( panEnd );
 
